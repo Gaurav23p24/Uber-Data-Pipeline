@@ -1,78 +1,149 @@
-# Uber Operations Dashboard
+# Uber Data Pipeline
 
-A Streamlit dashboard that reads aggregated metrics directly from your Snowflake
-table (`UBER_DATA_PIPELINE.UBER_DATA.UBER_TRIPS`) and presents them as an
-enterprise-style operations + revenue view.
+End-to-end data pipeline ingesting 150,000 Uber ride records from a raw CSV into a queryable Snowflake warehouse, with a Streamlit analytics dashboard on top.
 
-## Files
+---
 
-| File | Job |
+## Architecture
+
+```
+Kaggle CSV
+    │
+    ▼
+Amazon S3  ──────────────────────  raw/uber_data.csv
+    │
+    │  boto3 (Python)
+    ▼
+Pandas  ──────────────────────────  clean, transform, derive columns
+    │
+    │  boto3
+    ▼
+Amazon S3  ──────────────────────  clean/uber_data_clean.csv
+    │
+    │  COPY INTO (bulk load)
+    ▼
+Snowflake  ───────────────────────  UBER_DATA_PIPELINE.UBER_DATA.UBER_TRIPS
+    │                               150,000 rows · 25 columns
+    │
+    ▼
+Streamlit Dashboard  ─────────────  aggregated metrics, charts, filters
+    │
+    ▼
+LangChain Chatbot  ───────────────  plain-English → SQL → answer  [in progress]
+```
+
+---
+
+## Tech Stack
+
+| Layer | Tool | Role |
+|---|---|---|
+| Storage | Amazon S3 | Holds raw and clean CSV files |
+| Processing | Python 3.11 · pandas | Cleaning, type casting, derived columns |
+| AWS access | boto3 | Read/write S3 from Python |
+| Warehouse | Snowflake | Cloud data warehouse, bulk loaded via `COPY INTO` |
+| Snowflake connector | snowflake-connector-python | Python ↔ Snowflake |
+| Dashboard | Streamlit · Plotly | Interactive analytics UI |
+| Chatbot | LangChain · Claude API | Natural language querying over Snowflake |
+| Config | python-dotenv | Credentials loaded from `.env`, never hardcoded |
+| IDE | VS Code | |
+
+---
+
+## Dataset
+
+- **Source:** Kaggle — Uber rides (NCR / Delhi, fares in ₹)
+- **Size:** 150,000 rows, 21 raw columns → 25 after cleaning
+- **Booking statuses:** Completed (93k) · Cancelled by Driver (27k) · No Driver Found (10.5k) · Cancelled by Customer (10.5k) · Incomplete (9k)
+
+### Cleaning decisions
+
+| Decision | Reason |
 |---|---|
-| `app.py` | Layout, filters, KPI scorecard, chart placement |
-| `data.py` | Snowflake connection + cached aggregation queries |
-| `charts.py` | Plotly figure builders |
-| `theme.py` | Colours, number formatting, chart styling, CSS |
-| `.streamlit/config.toml` | Streamlit theme |
-| `requirements.txt` | Dependencies |
+| Business nulls left as NULL | Cancellation reasons, incomplete reasons — only populated for specific statuses. Filling them would corrupt the data. |
+| `Avg_VTAT` nulls filled with median | Genuine missing values, not status-dependent. |
+| Exact-row duplicates dropped | Confirmed data artifacts. |
+| 1,233 duplicate Booking IDs flagged | Kept in table as `Is_Duplicate_Booking = TRUE` for auditability. |
+| Date and Time parsed to proper types | Source file stored both as plain strings. |
+| `Hour_of_Day`, `Day_of_Week`, `Month` derived | Pre-computed for time-based analysis without repeated extraction at query time. |
 
-## Setup
+---
 
-1. Drop these files into your project folder (next to your existing `.env`).
-2. Install dependencies into your venv:
+## Project Structure
 
-   ```
-   .\venv\Scripts\python.exe -m pip install -r requirements.txt
-   ```
+```
+Uber_Data-Pipeline/
+│
+├── .env                      ← credentials (never committed)
+├── .gitignore
+├── requirements.txt
+│
+├── read_from_s3.py           ← reads raw CSV from S3 into pandas
+├── clean_data.py             ← cleans data, pushes clean CSV back to S3
+├── load_to_snowflake.py      ← bulk loads clean CSV into Snowflake
+│
+├── app.py                    ← Streamlit layout, filters, KPI scorecard
+├── data.py                   ← Snowflake connection + cached query layer
+├── charts.py                 ← Plotly figure builders
+├── theme.py                  ← colours, formatting, CSS
+│
+└── .streamlit/
+    └── config.toml           ← Streamlit theme config
+```
 
-3. Run it:
+---
 
-   ```
-   .\venv\Scripts\streamlit run app.py
-   ```
+## Dashboard
 
-It reuses the **same `.env`** your pipeline already uses
-(`SNOWFLAKE_USER`, `SNOWFLAKE_PASSWORD`, `SNOWFLAKE_ACCOUNT`,
-`SNOWFLAKE_WAREHOUSE`, `SNOWFLAKE_DATABASE`, `SNOWFLAKE_SCHEMA`).
+Connects directly to Snowflake. All aggregation runs in the warehouse — no raw rows are pulled into the app.
 
-## What's on screen
+**Scorecard:** Revenue · Total bookings · Completion rate · Cancellation rate · Avg customer rating
 
-- **Scorecard:** Revenue, Total bookings, Completion rate, Cancellation rate,
-  Avg customer rating.
-- **Revenue:** monthly revenue trend, revenue by vehicle type, top pickup locations.
-- **Operations:** booking outcomes by status, demand by hour of day.
-- **More breakdowns (expander):** cancellation reasons (driver vs. customer),
-  payment mix, ratings by vehicle.
+**Revenue:** Monthly trend · By vehicle type · Top pickup locations
 
-## Decisions worth knowing
+**Operations:** Booking outcomes by status · Demand by hour of day
 
-- **Revenue = completed-ride fares only.** Cancelled / no-driver / incomplete
-  bookings are excluded so the headline number is realised revenue, not attempted.
-- **Cancellation rate = (driver + customer cancellations) / all bookings.**
-  "No driver found" and "incomplete" are tracked separately in the outcomes chart
-  rather than folded into cancellations.
-- **Aggregation runs in Snowflake.** Every chart is a small `GROUP BY`; the app
-  never pulls 150k raw rows into pandas.
-- **Time series uses the real `DATE` column** (`DATE_TRUNC('month', ...)`), not
-  the `Month` text column — sorting month *names* alphabetically is a common bug.
-- **Currency** defaults to `₹` (the NCR/Delhi dataset is in INR). Change the one
-  `CURRENCY` constant at the top of `theme.py` if needed.
+**Detail (expander):** Cancellation reasons (driver vs. customer) · Payment mix · Ratings by vehicle type
 
-## If a query errors on column names
+**To run:**
+```
+.\venv\Scripts\python.exe -m pip install -r requirements.txt
+.\venv\Scripts\streamlit run app.py
+```
 
-The queries assume the table was created with **unquoted** identifiers, so
-Snowflake stored them UPPERCASE. `DATE`, `TIME`, and `MONTH` are reserved words
-and are double-quoted in the SQL. If you created the table with quoted
-mixed-case names, run `SELECT * FROM UBER_TRIPS LIMIT 1;` to see the exact
-casing and adjust the identifiers in `data.py`.
+Requires the same `.env` used by the pipeline scripts.
 
-## Next: the chatbot
+---
 
-`data.py` is the shared data layer. For the LangChain step you can either reuse
-`data.connect()` or point a SQLAlchemy URI at the same warehouse:
+## S3 Bucket Layout
+
+```
+gaurav-uber-data-pipeline-bucket/
+├── raw/uber_data.csv
+├── clean/uber_data_clean.csv
+└── analytics/               ← reserved
+```
+
+---
+
+## Snowflake
+
+| Property | Value |
+|---|---|
+| Database | `UBER_DATA_PIPELINE` |
+| Schema | `UBER_DATA` |
+| Table | `UBER_TRIPS` |
+| Warehouse | `COMPUTE_WH` |
+| Load method | `COPY INTO` from S3 stage |
+
+---
+
+## Next: LangChain Chatbot
+
+`data.py` is the shared connection layer. The chatbot will use:
 
 ```
 snowflake://<user>:<password>@<account>/UBER_DATA_PIPELINE/UBER_DATA?warehouse=COMPUTE_WH
 ```
 
-Then `SQLDatabase.from_uri(...)` + a SQL agent gives you the plain-English query
-interface over the same 150k rows.
+`SQLDatabase.from_uri(...)` + a LangChain SQL agent → plain-English questions answered with live Snowflake queries.
