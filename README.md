@@ -87,6 +87,8 @@ Uber_Data-Pipeline/
 ├── charts.py                 ← Plotly figure builders
 ├── theme.py                  ← colours, formatting, CSS
 │
+├── dashboard_images/         ← README screenshots
+│
 └── .streamlit/
     └── config.toml           ← Streamlit theme config
 ```
@@ -104,6 +106,12 @@ Connects directly to Snowflake. All aggregation runs in the warehouse — no raw
 **Operations:** Booking outcomes by status · Demand by hour of day
 
 **Detail (expander):** Cancellation reasons (driver vs. customer) · Payment mix · Ratings by vehicle type
+
+![Dashboard overview with filters](dashboard_images/img1.1.png)
+
+![Revenue and analytics](dashboard_images/img1.png)
+
+![Operations view](dashboard_images/img2.png)
 
 **To run:**
 ```
